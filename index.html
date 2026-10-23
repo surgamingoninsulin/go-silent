@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instrumental Maker</title>
+  <meta name="description" content="Remove vocals from any song in your browser with AI and download MP3s in one zip. Nothing is uploaded.">
+  <link rel="stylesheet" href="css/style.css">
+  <script>
+    // Register the isolation service worker once, then reload so the page
+    // gets SharedArrayBuffer (multi-threaded AI). Never loops: one try per tab.
+    (function () {
+      if (window.crossOriginIsolated || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+      navigator.serviceWorker.register('sw.js').then(function (reg) {
+        var reloaded = false;
+        try { reloaded = sessionStorage.getItem('coi-reload') === '1'; } catch (e) {}
+        if (reloaded) return;
+        var go = function () {
+          try { sessionStorage.setItem('coi-reload', '1'); } catch (e) {}
+          location.reload();
+        };
+        if (reg.active && navigator.serviceWorker.controller) go();
+        else navigator.serviceWorker.addEventListener('controllerchange', go, { once: true });
+      }).catch(function (err) { console.warn('Service worker not registered:', err); });
+    })();
+  </script>
+</head>
+<body>
+  <main class="app">
+    <header class="hero">
+      <h1>Instrumental Maker</h1>
+      <p>Drop a song, remove the vocals with AI, and download everything as MP3s in one zip.
+        Everything runs on your own computer: nothing is uploaded.</p>
+    </header>
+
+    <section class="card">
+      <label id="drop" class="drop" tabindex="0">
+        <input id="file-input" type="file" multiple accept="audio/*,video/*,.mp3,.wav,.flac,.ogg,.oga,.opus,.m4a,.aac,.webm,.mp4,.aiff,.aif">
+        <svg class="drop-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0-12l-4 4m4-4l4 4M5 15v4a2 2 0 002 2h10a2 2 0 002-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <strong>Drag &amp; drop audio files here</strong>
+        <span>or click to choose · MP3, WAV, FLAC, OGG, M4A, Opus…</span>
+      </label>
+
+      <ul id="file-list" class="file-list" aria-live="polite"></ul>
+
+      <fieldset class="options">
+        <legend>What do you want in the zip?</legend>
+        <label class="check"><input type="checkbox" id="opt-instrumental" checked> Instrumental <small>(vocals removed)</small></label>
+        <label class="check"><input type="checkbox" id="opt-vocals"> Vocals only <small>(acapella)</small></label>
+        <label class="check"><input type="checkbox" id="opt-original"> Original as MP3</label>
+        <label class="check"><input type="checkbox" id="opt-loop-original"> Long version of the original</label>
+        <label class="check"><input type="checkbox" id="opt-loop-instrumental"> Long version of the instrumental</label>
+        <label class="check check-mode"><input type="checkbox" id="opt-keep-backing"> Keep backing vocals <small>(removes only the lead singer)</small></label>
+        <div class="row">
+          <label>Long version length
+            <select id="opt-minutes">
+              <option value="30">30 minutes</option>
+              <option value="60" selected>1 hour</option>
+              <option value="120">2 hours</option>
+            </select>
+          </label>
+          <label>MP3 quality
+            <select id="opt-bitrate">
+              <option value="320" selected>320 kbps (best)</option>
+              <option value="256">256 kbps</option>
+              <option value="192">192 kbps</option>
+            </select>
+          </label>
+        </div>
+      </fieldset>
+
+      <button id="convert" class="btn" type="button" disabled>Convert &amp; download zip</button>
+
+      <div id="progress" class="progress" hidden>
+        <div class="progress-head">
+          <span id="progress-label">Working…</span>
+          <span id="progress-pct">0%</span>
+        </div>
+        <div class="bar"><div id="progress-fill" class="fill"></div></div>
+        <p id="progress-detail" class="detail"></p>
+      </div>
+
+      <a id="download" class="btn btn-secondary" hidden>Download zip again</a>
+      <p id="error" class="error" role="alert" hidden></p>
+    </section>
+
+    <footer class="foot">
+      <p>Vocal removal: UVR MDX-Net Inst HQ 3, or UVR MDX-Net Karaoke 2 when backing vocals are kept, running via ONNX Runtime Web.
+        The first run downloads the AI model (53–67 MB) once.
+        Long versions repeat the full song back-to-back and fade out in the last 6 seconds.</p>
+      <p id="engine" class="engine"></p>
+    </footer>
+  </main>
+
+  <script src="vendor/jszip.min.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
