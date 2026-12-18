@@ -17,6 +17,30 @@ Nothing is uploaded to a server: the AI model runs on the visitor's own computer
 
 You can drop several songs at once; everything ends up in one zip.
 
+**YouTube links:** paste a YouTube link into the box under the drop zone (or paste or drag it
+anywhere on the page). Everything is free and nothing runs on your PC:
+
+```
+page (GitHub Pages) ──POST /request──▶ Cloudflare Worker (holds the GitHub token)
+                                          │ starts
+                                          ▼
+                     GitHub Actions: yt-dlp ──▶ audio on the `youtube-audio` branch
+page ◀──────────── loads the audio straight from GitHub (never through Cloudflare)
+```
+
+**Setup:** run `python tools/setup_wizard.py`. It lists every requirement and permission, checks
+your token, logs in to Cloudflare, deploys the Worker (`worker/`), stores the token as a Worker
+secret, writes the Worker address to `js/config.js`, tests a real download and pushes.
+Until `js/config.js` has a Worker address, the YouTube box is hidden.
+
+The `youtube-audio` branch is rewritten on every run (no history) and files are deleted after
+24 hours. Optional repository settings (*Settings → Secrets and variables → Actions*):
+
+| Name | Kind | What it does |
+|---|---|---|
+| `YT_COOKIES` | Secret | `cookies.txt` (Netscape format) of a spare YouTube account, for when YouTube answers GitHub's servers with "Sign in to confirm you're not a bot" |
+| `WORKER_URL` | Variable | the daily workflow run checks the Worker still answers; if not, the run fails and GitHub emails you |
+
 ---
 
 ## How the instrumental is made
@@ -62,6 +86,10 @@ instrumental-maker/
 ├── js/worker.js               background thread: model loading, AI, MP3 encoding
 ├── js/dsp.js                  FFT / STFT / iSTFT and the separation algorithm
 ├── sw.js                      adds the headers needed for multi-threaded WASM
+├── js/config.js               Worker address (written by the setup wizard)
+├── .github/workflows/youtube-audio.yml   downloads YouTube links on GitHub Actions
+├── worker/                    Cloudflare Worker: lets the page start that workflow
+├── tools/setup_wizard.py      Tkinter setup: requirements, logins, deploy, test
 ├── models/
 │   ├── UVR-MDX-NET-Inst_HQ_3.onnx   AI model: remove all vocals (≈67 MB)
 │   └── UVR_MDXNET_KARA_2.onnx       AI model: remove lead vocal only (≈53 MB)

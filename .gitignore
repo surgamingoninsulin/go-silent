@@ -1,0 +1,6 @@
+# Cloudflare Worker local files (may contain secrets)
+worker/.dev.vars
+worker/.wrangler/
+node_modules/
+.playwright-mcp/
+__pycache__/

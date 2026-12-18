@@ -20,6 +20,8 @@
     download: $('download'),
     error: $('error'),
     engine: $('engine'),
+    urlForm: $('url-form'),
+    urlInput: $('url-input'),
     opt: {
       instrumental: $('opt-instrumental'),
       vocals: $('opt-vocals'),
@@ -36,6 +38,9 @@
   let files = [];
   let busy = false;
   let lastZipUrl = null;
+  /** YouTube links being downloaded by GitHub Actions: { url, status, link }. */
+  const fetching = [];
+  const YT_RE = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)\//i;
 
   /* ---------------- file list ---------------- */
 
@@ -61,6 +66,16 @@
       li.append(name, size, rm);
       els.list.append(li);
     });
+    fetching.forEach((job) => {
+      const li = document.createElement('li');
+      li.className = 'fetching';
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = `${job.status} ${job.url}`;
+      name.title = job.url;
+      li.append(name);
+      els.list.append(li);
+    });
     updateButton();
   }
 
@@ -70,7 +85,7 @@
   }
 
   function updateButton() {
-    els.convert.disabled = busy || files.length === 0 || !anyOptionChecked();
+    els.convert.disabled = busy || fetching.length > 0 || files.length === 0 || !anyOptionChecked();
   }
 
   function addFiles(list) {
@@ -82,6 +97,99 @@
     renderList();
   }
 
+  /* ---------------- YouTube links (Cloudflare Worker -> GitHub Actions) ---------------- */
+
+  // Set by tools/setup_wizard.py in js/config.js. ?worker=<url> overrides it for testing.
+  const WORKER = (new URLSearchParams(location.search).get('worker')
+    || (window.GO_SILENT_CONFIG && window.GO_SILENT_CONFIG.workerUrl) || '').replace(/\/+$/, '');
+  const POLL_MS = 4000;
+  const MAX_WAIT_MS = 20 * 60 * 1000;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fmtClock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+  async function relay(path, init) {
+    let res;
+    try {
+      res = await fetch(`${WORKER}${path}`, { cache: 'no-store', ...init });
+    } catch (e) {
+      throw new Error('Could not reach the YouTube service. Check your connection and try again.');
+    }
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (!res.ok) throw new Error(data.error || `YouTube service error (HTTP ${res.status}).`);
+    return data;
+  }
+
+  function toFile(status, blob) {
+    const ext = (String(status.file).split('.').pop() || 'm4a').toLowerCase();
+    const title = String(status.title || 'YouTube audio')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim() || 'YouTube audio';
+    return new File([blob], `${title}.${ext}`, { type: ext === 'webm' ? 'audio/webm' : 'audio/mp4', lastModified: Date.now() });
+  }
+
+  async function downloadYouTube(job) {
+    const { id } = await relay('/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: job.url }),
+    });
+    const t0 = Date.now();
+    for (;;) {
+      await sleep(POLL_MS);
+      const s = await relay(`/status/${id}`);
+      if (s.status === 'done') {
+        job.status = 'Loading the audio…';
+        renderList();
+        const audio = await fetch(s.fileUrl, { cache: 'no-store' });
+        if (!audio.ok) throw new Error(`Could not load the audio from GitHub (HTTP ${audio.status}).`);
+        return toFile(s, await audio.blob());
+      }
+      if (s.status === 'error') throw new Error(`YouTube download failed: ${s.message || 'unknown error'}`);
+      const waited = Date.now() - t0;
+      if (waited > MAX_WAIT_MS) throw new Error('Timed out waiting for the download. Try again later.');
+      job.status = `${s.stage === 'in_progress' ? 'Downloading' : 'Waiting for GitHub'}… ${fmtClock(waited)}`;
+      renderList();
+    }
+  }
+
+  async function addUrl(raw) {
+    const url = String(raw || '').trim();
+    if (!url) return;
+    els.error.hidden = true;
+    if (!WORKER) { showError('YouTube links are not set up on this site yet.'); return; }
+    if (!YT_RE.test(url)) { showError('Only YouTube links are supported.'); return; }
+    if (fetching.some((j) => j.url === url)) return;
+    const job = { url, status: 'Starting…' };
+    fetching.push(job);
+    renderList();
+    try {
+      files.push(await downloadYouTube(job));
+    } catch (err) {
+      console.error(err);
+      showError(err.message || String(err));
+    } finally {
+      fetching.splice(fetching.indexOf(job), 1);
+      renderList();
+    }
+  }
+
+  if (!WORKER) els.urlForm.hidden = true;
+
+  els.urlForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const url = els.urlInput.value;
+    els.urlInput.value = '';
+    addUrl(url);
+  });
+  // Pasting a YouTube link anywhere on the page (outside a text field) adds it too.
+  document.addEventListener('paste', (e) => {
+    if (busy || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const text = e.clipboardData && e.clipboardData.getData('text');
+    if (text && YT_RE.test(text.trim())) { e.preventDefault(); addUrl(text); }
+  });
+
   els.input.addEventListener('change', () => { addFiles(els.input.files); els.input.value = ''; });
   els.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.input.click(); } });
   ['dragenter', 'dragover'].forEach((t) => els.drop.addEventListener(t, (e) => {
@@ -92,7 +200,11 @@
   els.drop.addEventListener('drop', (e) => {
     e.preventDefault();
     els.drop.classList.remove('over');
-    if (!busy && e.dataTransfer) addFiles(e.dataTransfer.files);
+    if (busy || !e.dataTransfer) return;
+    if (e.dataTransfer.files.length) { addFiles(e.dataTransfer.files); return; }
+    // A link dragged from the browser's address bar or a YouTube page.
+    const link = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').split(/\s+/)[0];
+    if (link) addUrl(link);
   });
   // Dropping outside the box should not navigate away from the page.
   window.addEventListener('dragover', (e) => e.preventDefault());
@@ -219,7 +331,7 @@
   }
 
   async function convert() {
-    if (busy || !files.length) return;
+    if (busy || fetching.length || !files.length) return;
     busy = true;
     renderList();
     els.error.hidden = true;
