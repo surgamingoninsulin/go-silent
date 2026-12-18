@@ -1,0 +1,171 @@
+# Downloads the audio of a YouTube link for the Instrumental Maker page.
+#
+# The go-silent Cloudflare Worker (worker/) starts it through the GitHub API
+# (workflow_dispatch) with the link and a random request id. The audio and a
+# status file (<request_id>.json) are put on the `youtube-audio` branch, where
+# the page picks them up. That branch is rewritten on every run (no history is
+# kept) and files older than 24 hours are removed, also by a daily run.
+#
+# Repository secret (optional):   YT_COOKIES = Netscape cookies.txt contents, for
+# when YouTube asks GitHub's servers to "confirm you're not a bot".
+# Repository variable (optional): WORKER_URL = the Worker's address; the daily run
+# then checks that it still answers (a failed run means GitHub emails you).
+name: YouTube audio
+run-name: "YouTube ${{ inputs.request_id || 'daily cleanup' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: YouTube link
+        required: true
+        type: string
+      request_id:
+        description: Random id chosen by the Worker
+        required: true
+        type: string
+  schedule:
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: write
+
+# One run at a time, so force-pushing the audio branch never loses a file.
+concurrency:
+  group: youtube-audio
+  cancel-in-progress: false
+
+env:
+  BRANCH: youtube-audio
+  KEEP_HOURS: "24"
+
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IN_URL: ${{ inputs.url }}
+      IN_RID: ${{ inputs.request_id }}
+    steps:
+      - name: Read request
+        id: check
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          rid="$(printf '%s' "$IN_RID" | tr -d '[:space:]')"
+          [[ "$rid" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || { echo "::error::Invalid request id"; exit 1; }
+          url="$(printf '%s' "$IN_URL" | tr -d '\r\n')"
+          echo "RID=$rid" >> "$GITHUB_ENV"
+          echo "URL=$url" >> "$GITHUB_ENV"
+          mkdir -p out
+
+      - name: Set up Python
+        if: steps.check.outcome == 'success'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Deno (yt-dlp needs a JS runtime for YouTube)
+        if: steps.check.outcome == 'success'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Download audio
+        if: steps.check.outcome == 'success'
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          cat > "$RUNNER_TEMP/status.py" <<'PY'
+          import json, os, sys, time
+          rid = os.environ["RID"]
+          out = "out"
+          status = {"id": rid, "url": os.environ.get("URL", ""), "created": int(time.time())}
+          audio = [f for f in os.listdir(out) if f.startswith(rid + ".") and not f.endswith((".json", ".part"))]
+          if sys.argv[1] == "0" and audio:
+              try:
+                  title = open(os.path.join(out, "title.txt"), encoding="utf-8").read().strip()
+              except OSError:
+                  title = ""
+              status.update(status="done", file=audio[0], title=title or "YouTube audio")
+          else:
+              try:
+                  lines = [l for l in open(sys.argv[2], encoding="utf-8", errors="replace").read().splitlines() if l.strip()]
+              except OSError:
+                  lines = []
+              errs = [l for l in lines if "ERROR" in l] or lines
+              status.update(status="error", message=(errs[-1] if errs else "yt-dlp failed"))
+          json.dump(status, open(os.path.join(out, rid + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
+          print(json.dumps(status, ensure_ascii=False))
+          PY
+
+          if [[ ! "$URL" =~ ^https?://((www|m|music)\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)/ ]]; then
+            echo "ERROR: Only YouTube links are supported." > err.txt
+            python "$RUNNER_TEMP/status.py" 1 err.txt
+            exit 0
+          fi
+
+          pip install --quiet --upgrade "yt-dlp[default]"
+          cookies=()
+          if [ -n "$YT_COOKIES" ]; then
+            printf '%s\n' "$YT_COOKIES" > "$RUNNER_TEMP/cookies.txt"
+            cookies=(--cookies "$RUNNER_TEMP/cookies.txt")
+          fi
+
+          set +e
+          yt-dlp "${cookies[@]}" --no-playlist --no-progress --max-filesize 95M \
+            -f "bestaudio[ext=m4a]/bestaudio/best" \
+            -o "out/$RID.%(ext)s" \
+            --print-to-file "%(title)s" out/title.txt \
+            -- "$URL" 2> err.txt
+          code=$?
+          set -e
+          cat err.txt >&2
+          python "$RUNNER_TEMP/status.py" "$code" err.txt
+          rm -f out/title.txt
+
+      - name: Publish to the audio branch (and remove old files)
+        if: always() && (github.event_name == 'schedule' || steps.check.outcome == 'success')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          src="$PWD/out"
+          work="$RUNNER_TEMP/branch"
+          mkdir -p "$work" && cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 origin "$BRANCH" 2>/dev/null; then
+            git checkout -q FETCH_HEAD -- . 2>/dev/null || true
+          fi
+
+          # Drop requests older than KEEP_HOURS.
+          python3 - <<'PY'
+          import glob, json, os, time
+          limit = time.time() - int(os.environ["KEEP_HOURS"]) * 3600
+          for j in glob.glob("*.json"):
+              try:
+                  created = json.load(open(j, encoding="utf-8")).get("created", 0)
+              except Exception:
+                  created = 0
+              if created < limit:
+                  rid = j[:-5]
+                  for f in glob.glob(glob.escape(rid) + ".*"):
+                      os.remove(f)
+          PY
+
+          if [ -d "$src" ]; then cp -f "$src"/* . 2>/dev/null || true; fi
+          printf 'Temporary audio for the YouTube feature of Instrumental Maker.\nRewritten on every run; files are deleted after %s hours.\n' "$KEEP_HOURS" > README.md
+
+          # Fresh orphan commit every time: no old audio stays in the history.
+          git checkout -q --orphan tmp
+          git add -A
+          git commit -q --allow-empty -m "YouTube audio ${RID:-cleanup}"
+          git push -q -f origin "HEAD:refs/heads/$BRANCH"
+          echo "Published to $BRANCH"
+
+      - name: Check that the Worker still answers
+        if: github.event_name == 'schedule' && vars.WORKER_URL != ''
+        env:
+          WORKER_URL: ${{ vars.WORKER_URL }}
+        run: curl -fsS --max-time 30 "${WORKER_URL%/}/health?deep=1"

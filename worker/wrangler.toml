@@ -1,0 +1,23 @@
+# Cloudflare Worker that lets the GitHub Pages site start the YouTube workflow.
+# Deploy with tools/setup_wizard.py, or:  npx wrangler deploy  (from this folder)
+name = "go-silent-yt"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+GITHUB_REPO = "surgamingoninsulin/go-silent"
+ALLOWED_ORIGINS = "https://surgamingoninsulin.github.io,http://localhost:8000"
+WORKFLOW = "youtube-audio.yml"
+AUDIO_BRANCH = "youtube-audio"
+
+# Free-plan rate limit: at most 3 new downloads per visitor IP per minute.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7301"
+
+  [ratelimits.simple]
+  limit = 3
+  period = 60
+
+# Secret (never in this file):  npx wrangler secret put GITHUB_TOKEN
